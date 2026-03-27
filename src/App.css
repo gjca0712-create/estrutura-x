@@ -1,0 +1,831 @@
+import { useState, useRef, useEffect, useCallback } from "react";
+
+/* ─── GOOGLE FONTS ─────────────────────────────────────────────────── */
+const FontLoader = () => (
+  <style>{`
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Space+Mono:wght@400;700&display=swap');
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+    :root{
+      --bg:#07090d;
+      --card:#0d1117;
+      --card2:#111820;
+      --green:#00ff9d;
+      --blue:#00bfff;
+      --text:#ffffff;
+      --muted:#8b949e;
+      --border:rgba(255,255,255,0.07);
+      --border-hover:rgba(0,255,157,0.3);
+      --font:'Inter',sans-serif;
+      --mono:'Space Mono',monospace;
+    }
+    html,body,#root{height:100%;background:var(--bg);color:var(--text);font-family:var(--font)}
+    ::-webkit-scrollbar{width:5px;height:5px}
+    ::-webkit-scrollbar-track{background:var(--bg)}
+    ::-webkit-scrollbar-thumb{background:#1e2733;border-radius:999px}
+    ::-webkit-scrollbar-thumb:hover{background:#2a3545}
+
+    @keyframes fadeUp{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:translateY(0)}}
+    @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+    @keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
+    @keyframes ringFill{from{stroke-dashoffset:283}to{stroke-dashoffset:var(--target-offset)}}
+    @keyframes barGrow{from{width:0}to{width:var(--target-width)}}
+    @keyframes shimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
+
+    .fade-up{animation:fadeUp .45s ease both}
+    .spin{animation:spin .9s linear infinite}
+
+    button{cursor:pointer;border:none;outline:none;font-family:var(--font)}
+    input,textarea,select{font-family:var(--font);outline:none}
+    [contenteditable]:focus{outline:2px solid rgba(0,255,157,0.35);border-radius:4px}
+  `}</style>
+);
+
+/* ─── CONSTANTS ────────────────────────────────────────────────────── */
+const FORMATS = [
+  "Post de Venda","Thread de Valor","Anúncio Facebook/Instagram","Landing Page",
+  "E-mail de Venda","E-mail de Nutrição","Story (série)","Bio de Perfil",
+  "Descrição de Produto","Roteiro de Vídeo","Script de Reels","Headline de Anúncio",
+  "Página de Captura","Sequência de E-mails","WhatsApp/SMS","Push Notification"
+];
+const FRAMEWORKS = ["AIDA","PAS","BAB","4U","PPPP","FAB","StoryBrand"];
+const CONSCIENCIAS = [
+  "Inconsciente do Problema","Consciente do Problema","Consciente da Solução",
+  "Consciente do Produto","Totalmente Consciente"
+];
+const TONS = ["Autoritário","Empático","Urgente","Inspirador","Conversacional"];
+const SLIDE_TONES = ["Direto","Motivacional","Educativo","Provocativo","Emocional"];
+const TEMAS = {
+  "X Clássico":  { bg:"#ffffff", text:"#000000", accent:"#000000", border:"#e5e7eb" },
+  "Dark Mode":   { bg:"#0f0f0f", text:"#ffffff", accent:"#ffffff", border:"#2a2a2a" },
+  "Oceano":      { bg:"#0a1628", text:"#e8f4ff", accent:"#00bfff", border:"#1a3a5c" },
+  "Floresta":    { bg:"#0d1f0d", text:"#e8ffe8", accent:"#00ff9d", border:"#1a3a1a" },
+  "Púrpura":     { bg:"#12082a", text:"#f0e8ff", accent:"#c084fc", border:"#2a1a4a" },
+  "Editorial":   { bg:"#faf8f3", text:"#1a1a1a", accent:"#c8a84b", border:"#e8e2d0" },
+};
+const FONTES = ["Inter","Space Grotesk","Sora","Outfit","DM Sans","Raleway"];
+
+const EMOJIS = ["🔥","⚡","🚀","💡","✅","❌","💰","🎯","📈","💎","🏆","👑",
+  "🌟","💪","🤔","😱","🙌","👀","⚠️","🔑","📣","🎉","💥","🛡️","⏰","📊"];
+
+const SYSTEM_COPY = `Você é um especialista em copywriting direto ao ponto. Analise os dados fornecidos e retorne APENAS um JSON válido, sem markdown, sem explicações, sem texto antes ou depois. O JSON deve ter exatamente esta estrutura:
+{"headline":"string","hook":"string","body":"string","cta":"string","score":número_0_a_100,"justificativa_score":"string com explicação em 2-3 linhas do score"}`;
+
+const SYSTEM_CAROUSEL = `Você é um especialista em carrosséis virais. Retorne APENAS um JSON válido, sem markdown. Estrutura:
+{"titulo_carrossel":"string","slides":[{"numero":1,"tipo":"CAPA|CONTEUDO|CTA","titulo":"string curto","texto":"string 1-3 frases","emoji":"único emoji"}],"score":número_0_a_100}`;
+
+const SYSTEM_IMPROVE = `Você é um revisor de copy expert. Analise a copy e retorne APENAS JSON válido:
+{"nota_original":número_0_a_100,"problemas":["array de strings"],"copy_melhorado":"string","nota_melhorado":número_0_a_100,"principais_mudancas":["array de strings"]}`;
+
+/* ─── API ──────────────────────────────────────────────────────────── */
+async function callClaude(apiKey, systemPrompt, userContent) {
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true",
+    },
+    body: JSON.stringify({
+      model: "claude-sonnet-4-20250514",
+      max_tokens: 2000,
+      system: systemPrompt,
+      messages: [{ role: "user", content: userContent }],
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error?.message || `HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  const raw = data.content?.[0]?.text || "";
+  try { return JSON.parse(raw); }
+  catch { throw new Error("Resposta inválida da API. Tente novamente."); }
+}
+
+/* ─── SHARED COMPONENTS ─────────────────────────────────────────────── */
+const Spinner = () => (
+  <svg className="spin" width="22" height="22" viewBox="0 0 22 22">
+    <circle cx="11" cy="11" r="9" fill="none" stroke="rgba(0,255,157,0.2)" strokeWidth="2.5"/>
+    <path d="M11 2 A9 9 0 0 1 20 11" fill="none" stroke="#00ff9d" strokeWidth="2.5" strokeLinecap="round"/>
+  </svg>
+);
+
+const Btn = ({ children, onClick, disabled, variant = "primary", style = {} }) => {
+  const styles = {
+    primary: { background: "#00ff9d", color: "#07090d", fontWeight: 700 },
+    secondary: { background: "transparent", color: "#00ff9d", border: "1px solid rgba(0,255,157,0.35)", fontWeight: 600 },
+    ghost: { background: "transparent", color: "#8b949e", border: "1px solid rgba(255,255,255,0.1)", fontWeight: 500 },
+    blue: { background: "#00bfff", color: "#07090d", fontWeight: 700 },
+  };
+  return (
+    <button disabled={disabled} onClick={onClick} style={{
+      padding: "10px 20px", borderRadius: 8, fontSize: 14, display: "inline-flex",
+      alignItems: "center", gap: 8, transition: "all .2s", opacity: disabled ? .5 : 1,
+      ...styles[variant], ...style,
+    }}>
+      {children}
+    </button>
+  );
+};
+
+const Field = ({ label, value, onChange, multiline, placeholder, rows = 3 }) => (
+  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+    <label style={{ fontSize: 12, fontWeight: 600, color: "#8b949e", textTransform: "uppercase", letterSpacing: ".06em" }}>{label}</label>
+    {multiline ? (
+      <textarea value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}
+        rows={rows} style={{
+          background: "#060a0f", border: "1px solid rgba(255,255,255,0.09)", borderRadius: 8,
+          color: "#fff", padding: "10px 14px", fontSize: 14, resize: "vertical", lineHeight: 1.6,
+          transition: "border .2s",
+        }}
+        onFocus={e => e.target.style.borderColor = "rgba(0,255,157,0.4)"}
+        onBlur={e => e.target.style.borderColor = "rgba(255,255,255,0.09)"}
+      />
+    ) : (
+      <input value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} style={{
+        background: "#060a0f", border: "1px solid rgba(255,255,255,0.09)", borderRadius: 8,
+        color: "#fff", padding: "10px 14px", fontSize: 14,
+        transition: "border .2s",
+      }}
+        onFocus={e => e.target.style.borderColor = "rgba(0,255,157,0.4)"}
+        onBlur={e => e.target.style.borderColor = "rgba(255,255,255,0.09)"}
+      />
+    )}
+  </div>
+);
+
+const Select = ({ label, value, onChange, options }) => (
+  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+    <label style={{ fontSize: 12, fontWeight: 600, color: "#8b949e", textTransform: "uppercase", letterSpacing: ".06em" }}>{label}</label>
+    <select value={value} onChange={e => onChange(e.target.value)} style={{
+      background: "#060a0f", border: "1px solid rgba(255,255,255,0.09)", borderRadius: 8,
+      color: "#fff", padding: "10px 14px", fontSize: 14, appearance: "none",
+      backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%238b949e' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E")`,
+      backgroundRepeat: "no-repeat", backgroundPosition: "right 12px center",
+    }}>
+      {options.map(o => <option key={o} value={o}>{o}</option>)}
+    </select>
+  </div>
+);
+
+const CopyBlock = ({ label, content }) => {
+  const [copied, setCopied] = useState(false);
+  const copy = () => { navigator.clipboard.writeText(content); setCopied(true); setTimeout(() => setCopied(false), 1800); };
+  return (
+    <div style={{ background: "#060a0f", border: "1px solid rgba(255,255,255,0.07)", borderRadius: 10, overflow: "hidden" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 16px", borderBottom: "1px solid rgba(255,255,255,0.05)", background: "#0a0f16" }}>
+        <span style={{ fontSize: 11, fontWeight: 700, color: "#00ff9d", textTransform: "uppercase", letterSpacing: ".08em" }}>{label}</span>
+        <button onClick={copy} style={{ background: copied ? "rgba(0,255,157,.15)" : "transparent", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 6, padding: "4px 10px", fontSize: 12, color: copied ? "#00ff9d" : "#8b949e", cursor: "pointer", transition: "all .2s" }}>
+          {copied ? "✓ Copiado" : "Copiar"}
+        </button>
+      </div>
+      <p style={{ padding: "14px 16px", fontSize: 14, lineHeight: 1.7, color: "#e6edf3", whiteSpace: "pre-wrap" }}>{content}</p>
+    </div>
+  );
+};
+
+/* ─── SCORE RING ─────────────────────────────────────────────────────── */
+const ScoreRing = ({ score }) => {
+  const r = 45; const circ = 2 * Math.PI * r;
+  const offset = circ - (score / 100) * circ;
+  const color = score >= 75 ? "#00ff9d" : score >= 50 ? "#00bfff" : "#ff6b6b";
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+      <svg width="120" height="120" viewBox="0 0 120 120" style={{ transform: "rotate(-90deg)" }}>
+        <circle cx="60" cy="60" r={r} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="8"/>
+        <circle cx="60" cy="60" r={r} fill="none" stroke={color} strokeWidth="8"
+          strokeLinecap="round" strokeDasharray={circ}
+          strokeDashoffset={offset} style={{ transition: "stroke-dashoffset 1s ease, stroke .4s" }}/>
+      </svg>
+      <div style={{ marginTop: -80, fontSize: 28, fontWeight: 800, color, fontFamily: "var(--mono)" }}>{score}</div>
+      <div style={{ marginTop: 44, fontSize: 11, color: "#8b949e", textTransform: "uppercase", letterSpacing: ".1em" }}>Score</div>
+    </div>
+  );
+};
+
+const MetricBar = ({ label, value, color = "#00ff9d" }) => (
+  <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+      <span style={{ color: "#8b949e" }}>{label}</span>
+      <span style={{ color, fontWeight: 700, fontFamily: "var(--mono)" }}>{value}%</span>
+    </div>
+    <div style={{ background: "rgba(255,255,255,0.06)", borderRadius: 99, height: 4, overflow: "hidden" }}>
+      <div style={{ width: `${value}%`, height: "100%", background: color, borderRadius: 99, transition: "width 1s ease" }}/>
+    </div>
+  </div>
+);
+
+/* ─── TAB 1: GERAR COPY ──────────────────────────────────────────────── */
+function TabCopy({ apiKey }) {
+  const [form, setForm] = useState({
+    formato: FORMATS[0], framework: FRAMEWORKS[0], consciencia: CONSCIENCIAS[0],
+    tom: TONS[0], produto: "", publico: "", dor: "", transformacao: "",
+    preco: "", diferencial: "", objecao: "", garantia: "", urgencia: "",
+  });
+  const [result, setResult] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const set = k => v => setForm(f => ({ ...f, [k]: v }));
+
+  const generate = async () => {
+    if (!apiKey) return setError("Insira sua API Key no topo.");
+    setLoading(true); setError(""); setResult(null);
+    try {
+      const prompt = `Formato: ${form.formato}
+Framework: ${form.framework}
+Consciência: ${form.consciencia}
+Tom: ${form.tom}
+Produto: ${form.produto}
+Público: ${form.publico}
+Dor principal: ${form.dor}
+Transformação prometida: ${form.transformacao}
+Preço: ${form.preco}
+Diferencial: ${form.diferencial}
+Objeção principal: ${form.objecao}
+Garantia: ${form.garantia}
+Urgência/Escassez: ${form.urgencia}`;
+      const data = await callClaude(apiKey, SYSTEM_COPY, prompt);
+      setResult(data);
+    } catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  };
+
+  const metrics = result ? [
+    { label: "Clareza", value: Math.min(100, Math.round(result.score * 0.92 + 5)) },
+    { label: "Persuasão", value: result.score },
+    { label: "Urgência", value: Math.min(100, Math.round(result.score * 0.85 + 8)) },
+    { label: "Conexão emocional", value: Math.min(100, Math.round(result.score * 0.78 + 12)) },
+  ] : [];
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: result ? "1fr 1fr" : "1fr", gap: 24, animation: "fadeUp .4s ease" }}>
+      {/* FORM */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+        <div style={{ background: "var(--card)", borderRadius: 14, border: "1px solid var(--border)", padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
+          <h3 style={{ fontSize: 13, fontWeight: 700, color: "#00ff9d", textTransform: "uppercase", letterSpacing: ".1em" }}>Configurações</h3>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+            <Select label="Formato" value={form.formato} onChange={set("formato")} options={FORMATS}/>
+            <Select label="Framework" value={form.framework} onChange={set("framework")} options={FRAMEWORKS}/>
+            <Select label="Consciência do Público" value={form.consciencia} onChange={set("consciencia")} options={CONSCIENCIAS}/>
+            <Select label="Tom de Voz" value={form.tom} onChange={set("tom")} options={TONS}/>
+          </div>
+        </div>
+
+        <div style={{ background: "var(--card)", borderRadius: 14, border: "1px solid var(--border)", padding: 24, display: "flex", flexDirection: "column", gap: 16 }}>
+          <h3 style={{ fontSize: 13, fontWeight: 700, color: "#00ff9d", textTransform: "uppercase", letterSpacing: ".1em" }}>Dados do Produto</h3>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+            <Field label="Produto" value={form.produto} onChange={set("produto")} placeholder="Ex: Curso de Copy"/>
+            <Field label="Público-Alvo" value={form.publico} onChange={set("publico")} placeholder="Ex: Empreendedores iniciantes"/>
+            <Field label="Dor principal" value={form.dor} onChange={set("dor")} placeholder="Ex: Não consegue vender online"/>
+            <Field label="Transformação" value={form.transformacao} onChange={set("transformacao")} placeholder="Ex: Vender R$10k/mês"/>
+            <Field label="Preço" value={form.preco} onChange={set("preco")} placeholder="Ex: R$ 497"/>
+            <Field label="Diferencial" value={form.diferencial} onChange={set("diferencial")} placeholder="Ex: Método exclusivo em 7 dias"/>
+            <Field label="Objeção principal" value={form.objecao} onChange={set("objecao")} placeholder="Ex: Não tenho tempo"/>
+            <Field label="Garantia" value={form.garantia} onChange={set("garantia")} placeholder="Ex: 30 dias ou devolve tudo"/>
+          </div>
+          <Field label="Urgência / Escassez" value={form.urgencia} onChange={set("urgencia")} placeholder="Ex: Apenas 50 vagas abertas até domingo"/>
+        </div>
+
+        {error && <div style={{ background: "rgba(255,80,80,0.1)", border: "1px solid rgba(255,80,80,0.25)", borderRadius: 10, padding: "12px 16px", color: "#ff8080", fontSize: 14 }}>⚠ {error}</div>}
+
+        <Btn onClick={generate} disabled={loading} style={{ width: "100%", justifyContent: "center", padding: "14px 20px", fontSize: 15, borderRadius: 10 }}>
+          {loading ? <><Spinner/> Gerando copy...</> : "⚡ Gerar Copy Agora"}
+        </Btn>
+      </div>
+
+      {/* RESULT */}
+      {result && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp .5s ease" }}>
+          <div style={{ background: "var(--card)", borderRadius: 14, border: "1px solid var(--border)", padding: 24 }}>
+            <div style={{ display: "flex", gap: 32, alignItems: "center", marginBottom: 24 }}>
+              <ScoreRing score={result.score}/>
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 12 }}>
+                {metrics.map(m => <MetricBar key={m.label} {...m}/>)}
+              </div>
+            </div>
+            <p style={{ fontSize: 13, color: "#8b949e", lineHeight: 1.6, background: "rgba(0,255,157,0.04)", borderRadius: 8, padding: "10px 14px", borderLeft: "3px solid rgba(0,255,157,0.3)" }}>
+              {result.justificativa_score}
+            </p>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <CopyBlock label="Headline" content={result.headline}/>
+            <CopyBlock label="Hook" content={result.hook}/>
+            <CopyBlock label="Body" content={result.body}/>
+            <CopyBlock label="CTA" content={result.cta}/>
+          </div>
+
+          <Btn variant="secondary" onClick={() => { navigator.clipboard.writeText(JSON.stringify(result, null, 2)); }} style={{ justifyContent: "center" }}>
+            Copiar JSON Completo
+          </Btn>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ─── SLIDE CANVAS DRAW ──────────────────────────────────────────────── */
+function drawSlide(canvas, slide, config, tema, fonteNome, verificado) {
+  const W = 1080, H = 1080;
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  const t = TEMAS[tema];
+
+  // BG
+  ctx.fillStyle = t.bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Top border
+  ctx.fillStyle = t.accent;
+  ctx.fillRect(0, 0, W, 8);
+
+  // Slide number
+  ctx.font = `bold 28px ${fonteNome}, Inter, sans-serif`;
+  ctx.fillStyle = t.accent;
+  ctx.textAlign = "right";
+  ctx.fillText(String(slide.numero).padStart(2, "0"), W - 60, 80);
+
+  // CTA badge
+  if (slide.tipo === "CTA") {
+    ctx.fillStyle = t.accent;
+    ctx.beginPath();
+    ctx.roundRect(W / 2 - 140, 90, 280, 42, 21);
+    ctx.fill();
+    ctx.fillStyle = t.bg;
+    ctx.font = `bold 18px ${fonteNome}, Inter, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.fillText("SIGA PARA MAIS ↓", W / 2, 118);
+  }
+
+  // Emoji
+  ctx.font = "120px serif";
+  ctx.textAlign = "center";
+  ctx.fillText(slide.emoji || "🔥", W / 2, 330);
+
+  // Title
+  const titleLines = wrapText(slide.titulo || "", W - 120, fonteNome, "bold 68px");
+  ctx.font = `bold 68px ${fonteNome}, Inter, sans-serif`;
+  ctx.fillStyle = t.text;
+  ctx.textAlign = "center";
+  titleLines.forEach((ln, i) => ctx.fillText(ln, W / 2, 440 + i * 82));
+
+  // Body
+  const bodyY = 440 + titleLines.length * 82 + 30;
+  const bodyLines = wrapText(slide.texto || "", W - 160, fonteNome, "normal 38px");
+  ctx.font = `normal 38px ${fonteNome}, Inter, sans-serif`;
+  ctx.fillStyle = t.text + "cc";
+  bodyLines.forEach((ln, i) => ctx.fillText(ln, W / 2, bodyY + i * 55));
+
+  // Footer separator
+  ctx.fillStyle = t.border || "rgba(255,255,255,0.12)";
+  ctx.fillRect(60, H - 120, W - 120, 1.5);
+
+  // Avatar circle
+  const ax = 60 + 36, ay = H - 70;
+  ctx.beginPath();
+  ctx.arc(ax, ay, 36, 0, Math.PI * 2);
+  ctx.fillStyle = t.accent;
+  ctx.fill();
+  ctx.font = `bold 30px ${fonteNome}, Inter, sans-serif`;
+  ctx.fillStyle = t.bg;
+  ctx.textAlign = "center";
+  ctx.fillText((config.nomeAutor || "A")[0].toUpperCase(), ax, ay + 10);
+
+  // Name
+  ctx.font = `700 28px ${fonteNome}, Inter, sans-serif`;
+  ctx.fillStyle = t.text;
+  ctx.textAlign = "left";
+  ctx.fillText(config.nomeAutor || "", ax + 50, ay - 6);
+
+  // @
+  const nameW = ctx.measureText(config.nomeAutor || "").width;
+  ctx.font = `400 24px ${fonteNome}, Inter, sans-serif`;
+  ctx.fillStyle = t.accent;
+  ctx.fillText(`@${config.autorAt || ""}`, ax + 50, ay + 24);
+
+  // Verified badge
+  if (verificado) {
+    const atW = ctx.measureText(`@${config.autorAt || ""}`).width;
+    const bx = ax + 50 + atW + 10;
+    const by = ay + 24 - 16;
+    ctx.beginPath();
+    ctx.arc(bx + 12, by + 8, 12, 0, Math.PI * 2);
+    ctx.fillStyle = "#0095f6";
+    ctx.fill();
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(bx + 6, by + 9);
+    ctx.lineTo(bx + 11, by + 14);
+    ctx.lineTo(bx + 18, by + 4);
+    ctx.stroke();
+  }
+}
+
+function wrapText(text, maxW, font, style) {
+  // Simple word-wrap approximation
+  const words = text.split(" ");
+  const lines = [];
+  let cur = "";
+  const avgChar = font === "Space Mono" ? 13 : 10;
+  const charsPerLine = Math.floor(maxW / (parseInt(style) * 0.55 || avgChar));
+  words.forEach(w => {
+    if ((cur + w).length > charsPerLine) { if (cur) lines.push(cur.trim()); cur = w + " "; }
+    else cur += w + " ";
+  });
+  if (cur.trim()) lines.push(cur.trim());
+  return lines.slice(0, 4);
+}
+
+/* ─── TAB 2: CARROSSEL X ─────────────────────────────────────────────── */
+function TabCarousel({ apiKey }) {
+  const [cfg, setCfg] = useState({
+    produto: "", publico: "", dor: "", transformacao: "", diferencial: "",
+    nomeAutor: "", autorAt: "", qtdSlides: 7, tom: SLIDE_TONES[0],
+  });
+  const [tema, setTema] = useState("Dark Mode");
+  const [fonte, setFonte] = useState("Inter");
+  const [verificado, setVerificado] = useState(false);
+  const [result, setResult] = useState(null);
+  const [slides, setSlides] = useState([]);
+  const [activeSlide, setActiveSlide] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [showEmojis, setShowEmojis] = useState(false);
+  const canvasRef = useRef(null);
+
+  const set = k => v => setCfg(f => ({ ...f, [k]: v }));
+
+  useEffect(() => {
+    if (slides.length && canvasRef.current) {
+      drawSlide(canvasRef.current, slides[activeSlide], cfg, tema, fonte, verificado);
+    }
+  }, [slides, activeSlide, tema, fonte, verificado, cfg]);
+
+  const generate = async () => {
+    if (!apiKey) return setError("Insira sua API Key no topo.");
+    setLoading(true); setError(""); setResult(null);
+    try {
+      const prompt = `Produto: ${cfg.produto}
+Público: ${cfg.publico}
+Dor: ${cfg.dor}
+Transformação: ${cfg.transformacao}
+Diferencial: ${cfg.diferencial}
+Quantidade de slides: ${cfg.qtdSlides}
+Tom: ${cfg.tom}
+Gere exatamente ${cfg.qtdSlides} slides. O primeiro deve ser CAPA, o último deve ser CTA, os intermediários CONTEUDO.`;
+      const data = await callClaude(apiKey, SYSTEM_CAROUSEL, prompt);
+      setResult(data);
+      setSlides(data.slides || []);
+      setActiveSlide(0);
+    } catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  };
+
+  const downloadSlide = (idx) => {
+    const cvs = document.createElement("canvas");
+    drawSlide(cvs, slides[idx], cfg, tema, fonte, verificado);
+    const a = document.createElement("a"); a.href = cvs.toDataURL("image/png");
+    a.download = `slide-${idx + 1}.png`; a.click();
+  };
+
+  const downloadAll = async () => {
+    for (let i = 0; i < slides.length; i++) {
+      await new Promise(r => setTimeout(r, 150));
+      downloadSlide(i);
+    }
+  };
+
+  const updateSlideField = (field, val) => {
+    setSlides(prev => prev.map((s, i) => i === activeSlide ? { ...s, [field]: val } : s));
+  };
+
+  const t = TEMAS[tema];
+  const curSlide = slides[activeSlide];
+  const SCALE = 0.46;
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: slides.length ? "300px 1fr 260px" : "1fr", gap: 20, animation: "fadeUp .4s ease" }}>
+      {/* CONFIG PANEL */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <div style={{ background: "var(--card)", borderRadius: 14, border: "1px solid var(--border)", padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+          <h3 style={{ fontSize: 12, fontWeight: 700, color: "#00ff9d", textTransform: "uppercase", letterSpacing: ".1em" }}>Conteúdo</h3>
+          <Field label="Produto" value={cfg.produto} onChange={set("produto")} placeholder="Seu produto"/>
+          <Field label="Público" value={cfg.publico} onChange={set("publico")} placeholder="Quem vai ver"/>
+          <Field label="Dor" value={cfg.dor} onChange={set("dor")} placeholder="Problema principal"/>
+          <Field label="Transformação" value={cfg.transformacao} onChange={set("transformacao")} placeholder="Resultado prometido"/>
+          <Field label="Diferencial" value={cfg.diferencial} onChange={set("diferencial")} placeholder="Por que você"/>
+          <Field label="Nome do Autor" value={cfg.nomeAutor} onChange={set("nomeAutor")} placeholder="Seu nome"/>
+          <Field label="@ do Autor" value={cfg.autorAt} onChange={set("autorAt")} placeholder="sem o @"/>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: "#8b949e", textTransform: "uppercase" }}>Slides</label>
+              <input type="number" min={5} max={15} value={cfg.qtdSlides} onChange={e => set("qtdSlides")(Number(e.target.value))} style={{ background: "#060a0f", border: "1px solid rgba(255,255,255,0.09)", borderRadius: 8, color: "#fff", padding: "10px 14px", fontSize: 14 }}/>
+            </div>
+            <Select label="Tom" value={cfg.tom} onChange={set("tom")} options={SLIDE_TONES}/>
+          </div>
+        </div>
+
+        {error && <div style={{ background: "rgba(255,80,80,0.1)", border: "1px solid rgba(255,80,80,0.25)", borderRadius: 10, padding: "12px 16px", color: "#ff8080", fontSize: 13 }}>⚠ {error}</div>}
+
+        <Btn onClick={generate} disabled={loading} style={{ width: "100%", justifyContent: "center", padding: "13px 20px", borderRadius: 10 }}>
+          {loading ? <><Spinner/> Gerando...</> : "🎴 Gerar Carrossel"}
+        </Btn>
+      </div>
+
+      {/* PREVIEW */}
+      {slides.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {result && (
+            <div style={{ background: "var(--card)", borderRadius: 12, border: "1px solid var(--border)", padding: "14px 20px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <div style={{ fontSize: 12, color: "#8b949e" }}>Título</div>
+                <div style={{ fontSize: 15, fontWeight: 700, color: "#fff" }}>{result.titulo_carrossel}</div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+                <ScoreRing score={result.score}/>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <Btn variant="secondary" onClick={() => downloadSlide(activeSlide)} style={{ fontSize: 13, padding: "8px 14px" }}>↓ Slide</Btn>
+                  <Btn variant="blue" onClick={downloadAll} style={{ fontSize: 13, padding: "8px 14px" }}>↓ Todos</Btn>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Slide preview (500x500 scaled) */}
+          <div style={{ display: "flex", justifyContent: "center" }}>
+            <div style={{ position: "relative", width: 500, height: 500, borderRadius: 16, overflow: "hidden", border: `2px solid ${t.accent}40`, boxShadow: `0 0 40px ${t.accent}15` }}>
+              <canvas ref={canvasRef} style={{ width: "100%", height: "100%" }}/>
+              {/* Editable overlays hidden — editing via side panel */}
+            </div>
+          </div>
+
+          {/* Slide selector */}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
+            {slides.map((s, i) => (
+              <button key={i} onClick={() => setActiveSlide(i)} style={{
+                width: 38, height: 38, borderRadius: 8, border: `2px solid ${i === activeSlide ? t.accent : "rgba(255,255,255,0.1)"}`,
+                background: i === activeSlide ? `${t.accent}20` : "transparent", color: i === activeSlide ? t.accent : "#8b949e",
+                fontWeight: 700, fontSize: 13, cursor: "pointer", transition: "all .2s",
+              }}>{i + 1}</button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* EDIT PANEL */}
+      {slides.length > 0 && curSlide && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div style={{ background: "var(--card)", borderRadius: 14, border: "1px solid var(--border)", padding: 18, display: "flex", flexDirection: "column", gap: 14 }}>
+            <h3 style={{ fontSize: 12, fontWeight: 700, color: "#00bfff", textTransform: "uppercase", letterSpacing: ".1em" }}>Editar Slide {activeSlide + 1}</h3>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: "#8b949e", textTransform: "uppercase" }}>Emoji</label>
+              <div style={{ position: "relative" }}>
+                <button onClick={() => setShowEmojis(!showEmojis)} style={{ background: "#060a0f", border: "1px solid rgba(255,255,255,0.09)", borderRadius: 8, padding: "8px 14px", fontSize: 22, cursor: "pointer", width: "100%" }}>
+                  {curSlide.emoji}
+                </button>
+                {showEmojis && (
+                  <div style={{ position: "absolute", top: "calc(100% + 6px)", left: 0, right: 0, background: "#111820", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 10, padding: 10, zIndex: 99, display: "grid", gridTemplateColumns: "repeat(6,1fr)", gap: 4 }}>
+                    {EMOJIS.map(e => (
+                      <button key={e} onClick={() => { updateSlideField("emoji", e); setShowEmojis(false); }} style={{ background: "transparent", border: "none", fontSize: 20, cursor: "pointer", padding: 4, borderRadius: 6, transition: "background .15s" }}
+                        onMouseOver={ev => ev.target.style.background = "rgba(255,255,255,0.1)"}
+                        onMouseOut={ev => ev.target.style.background = "transparent"}
+                      >{e}</button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <Field label="Título" value={curSlide.titulo} onChange={v => updateSlideField("titulo", v)} placeholder="Título do slide"/>
+            <Field label="Texto" value={curSlide.texto} onChange={v => updateSlideField("texto", v)} multiline rows={4} placeholder="Corpo do slide"/>
+
+            <h3 style={{ fontSize: 12, fontWeight: 700, color: "#00bfff", textTransform: "uppercase", letterSpacing: ".1em", marginTop: 4 }}>Visual</h3>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: "#8b949e", textTransform: "uppercase" }}>Tema</label>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {Object.keys(TEMAS).map(nm => (
+                  <button key={nm} onClick={() => setTema(nm)} style={{
+                    background: tema === nm ? "rgba(0,255,157,0.1)" : "transparent", border: `1px solid ${tema === nm ? "rgba(0,255,157,0.4)" : "rgba(255,255,255,0.08)"}`,
+                    borderRadius: 8, padding: "8px 12px", color: tema === nm ? "#00ff9d" : "#8b949e", fontSize: 13, cursor: "pointer", textAlign: "left", display: "flex", alignItems: "center", gap: 8, transition: "all .2s",
+                  }}>
+                    <span style={{ width: 14, height: 14, borderRadius: "50%", background: TEMAS[nm].accent, display: "inline-block", flexShrink: 0 }}/>
+                    {nm}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: "#8b949e", textTransform: "uppercase" }}>Fonte</label>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {FONTES.map(f => (
+                  <button key={f} onClick={() => setFonte(f)} style={{
+                    padding: "5px 10px", borderRadius: 6, fontSize: 12, cursor: "pointer",
+                    background: fonte === f ? "rgba(0,255,157,0.12)" : "transparent",
+                    border: `1px solid ${fonte === f ? "rgba(0,255,157,0.4)" : "rgba(255,255,255,0.08)"}`,
+                    color: fonte === f ? "#00ff9d" : "#8b949e", transition: "all .2s",
+                  }}>{f}</button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 0", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+              <div style={{ display: "flex", flexDirection: "column" }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: "#fff" }}>Selo Verificado</span>
+                <span style={{ fontSize: 11, color: "#8b949e" }}>Ícone azul ao lado do @</span>
+              </div>
+              <button onClick={() => setVerificado(v => !v)} style={{
+                width: 44, height: 24, borderRadius: 12, background: verificado ? "#0095f6" : "rgba(255,255,255,0.1)", border: "none", cursor: "pointer", position: "relative", transition: "background .3s",
+              }}>
+                <span style={{ position: "absolute", top: 3, left: verificado ? 22 : 2, width: 18, height: 18, background: "#fff", borderRadius: "50%", transition: "left .3s", display: "block" }}/>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ─── TAB 3: MELHORAR COPY ───────────────────────────────────────────── */
+function TabImprove({ apiKey }) {
+  const [input, setInput] = useState("");
+  const [result, setResult] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const analyze = async () => {
+    if (!apiKey) return setError("Insira sua API Key no topo.");
+    if (!input.trim()) return setError("Cole uma copy para analisar.");
+    setLoading(true); setError(""); setResult(null);
+    try {
+      const data = await callClaude(apiKey, SYSTEM_IMPROVE, `Analise esta copy:\n\n${input}`);
+      setResult(data);
+    } catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  };
+
+  const scoreColor = (s) => s >= 75 ? "#00ff9d" : s >= 50 ? "#00bfff" : "#ff6b6b";
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: result ? "1fr 1fr" : "1fr", gap: 24, animation: "fadeUp .4s ease" }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        <div style={{ background: "var(--card)", borderRadius: 14, border: "1px solid var(--border)", padding: 24, display: "flex", flexDirection: "column", gap: 14 }}>
+          <h3 style={{ fontSize: 13, fontWeight: 700, color: "#00ff9d", textTransform: "uppercase", letterSpacing: ".1em" }}>Cola sua copy aqui</h3>
+          <textarea value={input} onChange={e => setInput(e.target.value)} rows={16} placeholder="Cole qualquer copy — anúncio, post, landing page, e-mail..."
+            style={{ background: "#060a0f", border: "1px solid rgba(255,255,255,0.09)", borderRadius: 10, color: "#fff", padding: "14px 16px", fontSize: 14, resize: "vertical", lineHeight: 1.7, fontFamily: "var(--font)" }}
+            onFocus={e => e.target.style.borderColor = "rgba(0,255,157,0.4)"}
+            onBlur={e => e.target.style.borderColor = "rgba(255,255,255,0.09)"}
+          />
+          <div style={{ fontSize: 12, color: "#8b949e", textAlign: "right" }}>{input.length} caracteres</div>
+        </div>
+        {error && <div style={{ background: "rgba(255,80,80,0.1)", border: "1px solid rgba(255,80,80,0.25)", borderRadius: 10, padding: "12px 16px", color: "#ff8080", fontSize: 14 }}>⚠ {error}</div>}
+        <Btn onClick={analyze} disabled={loading} style={{ width: "100%", justifyContent: "center", padding: "14px 20px", fontSize: 15, borderRadius: 10 }}>
+          {loading ? <><Spinner/> Analisando...</> : "🔬 Analisar e Melhorar"}
+        </Btn>
+      </div>
+
+      {result && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16, animation: "fadeUp .5s ease" }}>
+          {/* Scores */}
+          <div style={{ background: "var(--card)", borderRadius: 14, border: "1px solid var(--border)", padding: 24, display: "flex", gap: 24, justifyContent: "center", alignItems: "center" }}>
+            <div style={{ textAlign: "center" }}>
+              <div style={{ fontSize: 11, color: "#8b949e", textTransform: "uppercase", letterSpacing: ".08em", marginBottom: 8 }}>Original</div>
+              <div style={{ fontSize: 52, fontWeight: 900, color: scoreColor(result.nota_original), fontFamily: "var(--mono)", lineHeight: 1 }}>{result.nota_original}</div>
+              <div style={{ fontSize: 11, color: "#8b949e", marginTop: 4 }}>/ 100</div>
+            </div>
+            <div style={{ fontSize: 28, color: "#8b949e" }}>→</div>
+            <div style={{ textAlign: "center" }}>
+              <div style={{ fontSize: 11, color: "#8b949e", textTransform: "uppercase", letterSpacing: ".08em", marginBottom: 8 }}>Melhorada</div>
+              <div style={{ fontSize: 52, fontWeight: 900, color: scoreColor(result.nota_melhorado), fontFamily: "var(--mono)", lineHeight: 1 }}>{result.nota_melhorado}</div>
+              <div style={{ fontSize: 11, color: "#8b949e", marginTop: 4 }}>/ 100</div>
+            </div>
+          </div>
+
+          {/* Problemas */}
+          {result.problemas?.length > 0 && (
+            <div style={{ background: "var(--card)", borderRadius: 14, border: "1px solid rgba(255,80,80,0.15)", padding: 20 }}>
+              <h4 style={{ fontSize: 12, fontWeight: 700, color: "#ff8080", textTransform: "uppercase", letterSpacing: ".08em", marginBottom: 12 }}>⚠ Problemas encontrados</h4>
+              <ul style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {result.problemas.map((p, i) => (
+                  <li key={i} style={{ fontSize: 13, color: "#e6edf3", lineHeight: 1.5, paddingLeft: 16, position: "relative" }}>
+                    <span style={{ position: "absolute", left: 0, color: "#ff8080" }}>•</span>{p}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Copy melhorada */}
+          <CopyBlock label="Copy Melhorada" content={result.copy_melhorado}/>
+
+          {/* Mudanças */}
+          {result.principais_mudancas?.length > 0 && (
+            <div style={{ background: "var(--card)", borderRadius: 14, border: "1px solid rgba(0,255,157,0.12)", padding: 20 }}>
+              <h4 style={{ fontSize: 12, fontWeight: 700, color: "#00ff9d", textTransform: "uppercase", letterSpacing: ".08em", marginBottom: 12 }}>✓ Principais melhorias</h4>
+              <ul style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {result.principais_mudancas.map((m, i) => (
+                  <li key={i} style={{ fontSize: 13, color: "#e6edf3", lineHeight: 1.5, paddingLeft: 16, position: "relative" }}>
+                    <span style={{ position: "absolute", left: 0, color: "#00ff9d" }}>✓</span>{m}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ─── HEADER ─────────────────────────────────────────────────────────── */
+function Header({ apiKey, setApiKey, showKey, setShowKey }) {
+  return (
+    <header style={{
+      background: "rgba(13,17,23,0.95)", borderBottom: "1px solid rgba(255,255,255,0.06)",
+      padding: "0 24px", height: 60, display: "flex", alignItems: "center", justifyContent: "space-between",
+      position: "sticky", top: 0, zIndex: 100, backdropFilter: "blur(12px)",
+    }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div style={{ width: 32, height: 32, background: "#00ff9d", borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <span style={{ fontSize: 16, fontWeight: 900, color: "#07090d", fontFamily: "var(--mono)" }}>X</span>
+        </div>
+        <span style={{ fontSize: 18, fontWeight: 800, letterSpacing: "-.02em" }}>Estrutura<span style={{ color: "#00ff9d" }}>X</span></span>
+        <span style={{ fontSize: 10, fontWeight: 700, color: "#00ff9d", background: "rgba(0,255,157,0.1)", border: "1px solid rgba(0,255,157,0.2)", borderRadius: 4, padding: "2px 7px", letterSpacing: ".08em" }}>BETA</span>
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ position: "relative", display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontSize: 12, color: "#8b949e", whiteSpace: "nowrap" }}>API Key</span>
+          <input
+            type={showKey ? "text" : "password"}
+            value={apiKey}
+            onChange={e => setApiKey(e.target.value)}
+            placeholder="sk-ant-..."
+            style={{
+              background: "#060a0f", border: "1px solid rgba(255,255,255,0.09)", borderRadius: 8,
+              color: "#fff", padding: "7px 12px", fontSize: 13, width: 220,
+            }}
+          />
+          <button onClick={() => setShowKey(v => !v)} style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 6, padding: "5px 10px", color: "#8b949e", fontSize: 12, cursor: "pointer" }}>
+            {showKey ? "Ocultar" : "Ver"}
+          </button>
+          {apiKey && <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#00ff9d", boxShadow: "0 0 6px #00ff9d" }}/>}
+        </div>
+      </div>
+    </header>
+  );
+}
+
+/* ─── TABS NAV ────────────────────────────────────────────────────────── */
+const TABS = [
+  { id: "copy", label: "⚡ Gerar Copy" },
+  { id: "carousel", label: "🎴 Carrossel X" },
+  { id: "improve", label: "🔬 Melhorar Copy" },
+];
+
+function TabNav({ active, setActive }) {
+  return (
+    <div style={{ display: "flex", gap: 4, background: "var(--card)", padding: 5, borderRadius: 12, border: "1px solid var(--border)", width: "fit-content" }}>
+      {TABS.map(t => (
+        <button key={t.id} onClick={() => setActive(t.id)} style={{
+          padding: "9px 20px", borderRadius: 8, fontSize: 14, fontWeight: 600, cursor: "pointer",
+          background: active === t.id ? "#00ff9d" : "transparent",
+          color: active === t.id ? "#07090d" : "#8b949e",
+          border: "none", transition: "all .2s", whiteSpace: "nowrap",
+        }}>{t.label}</button>
+      ))}
+    </div>
+  );
+}
+
+/* ─── APP ROOT ───────────────────────────────────────────────────────── */
+export default function EstruturaX() {
+  const [apiKey, setApiKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [tab, setTab] = useState("copy");
+
+  return (
+    <>
+      <FontLoader/>
+      <div style={{ minHeight: "100vh", background: "var(--bg)" }}>
+        <Header apiKey={apiKey} setApiKey={setApiKey} showKey={showKey} setShowKey={setShowKey}/>
+        <main style={{ maxWidth: 1400, margin: "0 auto", padding: "28px 24px" }}>
+          <div style={{ marginBottom: 24 }}>
+            <TabNav active={tab} setActive={setTab}/>
+          </div>
+          {tab === "copy" && <TabCopy apiKey={apiKey}/>}
+          {tab === "carousel" && <TabCarousel apiKey={apiKey}/>}
+          {tab === "improve" && <TabImprove apiKey={apiKey}/>}
+        </main>
+      </div>
+    </>
+  );
+}
